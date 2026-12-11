@@ -9,33 +9,42 @@ package:
   version: ${{ version }}
 
 source:
-  url: https://pypi.org/packages/source/h/headroom-ai/headroom_ai-${{ version }}.tar.gz
+  url: https://files.pythonhosted.org/packages/source/h/headroom-ai/headroom_ai-${{ version }}.tar.gz
   sha256: d97e729ca2f0ca614b661daa81c20d46a8a2521ad16539af944581ab240405b6
 
 build:
   number: 0
   skip:
+    # ast-grep has NO win-64 build on conda-forge (linux-64, linux-aarch64,
+    # linux-ppc64le, osx-64, osx-arm64 only). headroom's code-analysis path
+    # shells out to that binary, so the package cannot function on Windows --
+    # the test env fails with "ast-grep >=0.30.0, for which no candidates were
+    # found".
+    - win
     # litellm pulls the compiled fastuuid, which ships py311+ on macOS while
-    # linux gets py310 too. 
+    # linux gets py310 too. So the py310 variant has no solvable test env on
+    # osx: litellm >=1.86.2,<2.0 -> fastuuid >=0.14.0,<1.0 -> no candidate.
+    # The floor is genuinely per-platform, so skip only the osx+py310 cell
+    # rather than raising python_min everywhere and losing linux py310.
+    # (Same dependency and shape as SKILL.md G40's langchain-litellm case.)
     - osx and match(python, "<3.11")
   script:
-    # tree-sitter's unicode.h needs le16toh/be16toh from <endian.h>, which the
-    # cos7 sysroot (glibc 2.17) only exposes under _BSD_SOURCE. Our default
-    # CFLAGS set _POSIX_C_SOURCE + _DEFAULT_SOURCE, but this glibc predates
-    # _DEFAULT_SOURCE, so _BSD_SOURCE never gets auto-enabled. _GNU_SOURCE
-    # forces it on. Only required for linux
-    - if: linux
-      then:
-        - export CFLAGS="${CFLAGS} -D_GNU_SOURCE"
     - cargo-bundle-licenses --format yaml --output THIRDPARTY.yml
-    - ${{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+    - python -m pip install . -vv --no-deps --no-build-isolation
   python:
     entry_points:
       - headroom = headroom.cli:main
 
 requirements:
   build:
+    - ${{ compiler("c") }}
     - ${{ stdlib("c") }}
+    # esaxx-rs (pulled in transitively via tokenizers) compiles C++ sources in
+    # its build script, so a C++ toolchain is required. Without it the build
+    # fails hermetically -- 'failed to find tool "c++"' on linux and
+    # "src/esaxx.cpp: fatal error: 'cstdint' file not found" on osx -- even
+    # though a local build can pass by picking up a c++ that leaked from the
+    # host (SKILL.md G30).
     - ${{ compiler("cxx") }}
     - ${{ compiler("rust") }}
     - cargo-bundle-licenses
@@ -47,19 +56,23 @@ requirements:
     - python
     - tiktoken >=0.5.0
     - pydantic >=2.0.0
-    - click >=8.5.0
+    - click >=8.3.3
     - rich >=13.0.0
-    - opentelemetry-api >=1.45.2
+    - opentelemetry-api >=1.24.0
     - pyyaml >=6.0
-    - tomlkit >=0.15.2,<1.0
+    - tomlkit >=0.13.0,<1.0
+    - litellm >=1.96.2,<2.0
+    - ast-grep >=0.30.0,!=0.44.1
+    # 0.32.x: the CLI eagerly imports headroom.providers.aider ->
+    # headroom.proxy.request_scope -> fastapi at module scope, so `headroom
+    # --help` hard-requires fastapi even though upstream still declares it
+    # only under the [proxy] extra. Verified by import-closure probe: fastapi
+    # is the ONLY module missing from the headroom.cli closure.
+    - fastapi
     - if: match(python, "<3.11")
       then:
         - tomli >=2.0.0
-    - litellm >=1.96.2,<2.0
-    - truststore >=0.10.0
-    - hf-xet >=1.6.0
-    - filelock >=4.2.1
-    - ast-grep >=0.30.0,!=0.44.1
+
 tests:
   - python:
       imports:
@@ -95,6 +108,4 @@ about:
 
 extra:
   recipe-maintainers:
-    - pb01ka
-    - soapy1
     - rxm7706
